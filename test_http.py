@@ -111,3 +111,23 @@ class HttpTests(unittest.TestCase):
                     urllib.request.urlopen(self.url + route)
                 self.assertEqual(caught.exception.code, 422)
                 caught.exception.close()
+
+    def test_structured_conflict_and_refresh_contract(self):
+        _, proposal = self.post('/api/preview', b'sku,quantity\nWIDGET,14\nNEW-SKU,3')
+        route = '/api/previews/' + proposal['preview_id'] + '/refresh'
+        self.assertEqual(self.post(route, {})[0], 409)
+        self.post('/api/demo-edit', {'sku': 'WIDGET', 'quantity': 9})
+        status, conflict = self.post('/api/apply', {'preview_id': proposal['preview_id']})
+        self.assertEqual(status, 409)
+        self.assertEqual(conflict['conflicts'][0]['reviewed']['quantity'], 10)
+        self.assertEqual(conflict['conflicts'][0]['live']['quantity'], 9)
+        self.assertEqual(conflict['conflicts'][0]['requested'], 14)
+        self.assertEqual(self.post(route, {'changes': []})[0], 400)
+        status, child = self.post(route, {})
+        self.assertEqual(status, 200)
+        self.assertEqual(child['state'], 'pending')
+        self.assertEqual(child['changes'][0]['before'], 9)
+        self.assertEqual(self.post(route, {})[1], child)
+        self.assertIsNone(self.server.inventory.receipt(child['preview_id']))
+        _, receipt = self.post('/api/apply', {'preview_id': child['preview_id']})
+        self.assertEqual(self.post(route, {})[1], {'state': 'applied', 'receipt': receipt})

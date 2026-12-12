@@ -2,6 +2,7 @@
 const byId = id => document.getElementById(id);
 let previewId = null;
 let receiptPreviewId = null;
+let recoveryPreviewId = null;
 let busy = false;
 let historyCursor = null;
 let historySku = '';
@@ -18,6 +19,7 @@ async function request(path, body) {
   if (!response.ok) {
     const error = new Error(payload.error || 'Request failed.');
     error.conflict = response.status === 409;
+    error.details = payload;
     throw error;
   }
   return payload;
@@ -73,6 +75,8 @@ function clearPreview() {
 }
 async function inspect() {
   clearPreview();
+  recoveryPreviewId = null;
+  byId('conflict').hidden = true;
   byId('receipt').hidden = true;
   const file = byId('file').files[0];
   if (!file) throw new Error('Choose a CSV file first.');
@@ -94,18 +98,27 @@ async function confirm(id) {
   try {
     const receipt = await request('/api/apply', JSON.stringify({preview_id: id}));
     clearPreview();
+    byId('conflict').hidden = true;
+    recoveryPreviewId = null;
     showReceipt(receipt);
     status('Batch confirmed. Receipt saved with the inventory update.', 'success');
     await refresh();
     await loadHistory();
   } catch (error) {
-    if (error.conflict) { clearPreview(); await refresh(); }
+    if (error.conflict && ['stale_proposal', 'proposal_superseded'].includes(error.details.code)) {
+      recoveryPreviewId = id;
+      previewId = null;
+      byId('review').hidden = true;
+      byId('receipt').hidden = true;
+      showConflicts(error.details.conflicts, error.details.code);
+      await refresh();
+    }
     throw error;
   }
 }
 byId('refresh').addEventListener('click', () => action(refresh));
 if (byId('preview')) {
-  byId('file').addEventListener('change', () => { clearPreview(); byId('receipt').hidden = true; status('File selected. Inspect it before confirming.'); });
+  byId('file').addEventListener('change', () => { clearPreview(); recoveryPreviewId = null; byId('conflict').hidden = true; byId('receipt').hidden = true; status('File selected. Inspect it before confirming.'); });
   byId('preview').addEventListener('click', () => action(inspect));
   byId('confirm').addEventListener('click', () => action(() => confirm(previewId)));
   byId('retry').addEventListener('click', () => action(() => confirm(receiptPreviewId)));
@@ -165,3 +178,44 @@ if (byId('history-form')) {
   byId('history-refresh').addEventListener('click', () => action(async () => { await loadHistory(); status('History reloaded.'); }));
   byId('history-next').addEventListener('click', () => action(() => loadHistory(historyCursor)));
 }
+
+function showConflicts(conflicts, code) {
+  byId('conflict-title').textContent = code === 'proposal_superseded' ? 'Proposal already refreshed' : 'Inventory changed since review';
+  byId('conflict-help').textContent = code === 'proposal_superseded'
+    ? 'Nothing applied. Load the saved successor, inspect its snapshot and confirm explicitly.'
+    : 'Nothing applied. Live values below were observed when confirmation failed. Refresh from the saved stock count, review the new diff, then confirm again.';
+  const descriptions = {created: 'SKU created since review', missing: 'Reviewed row is missing', replaced: 'Row identity changed', version_changed: 'Edited since review'};
+  table(byId('conflicts'), ['SKU', 'Reason', 'Reviewed', 'Live at rejection', 'Requested'], conflicts.map(conflict => {
+    const unchangedQuantity = conflict.reason === 'version_changed' && conflict.reviewed.quantity === conflict.live.quantity;
+    const reason = unchangedQuantity ? 'Edited since review; quantity currently matches reviewed value' : descriptions[conflict.reason];
+    return [conflict.sku, reason, conflict.reviewed.present ? conflict.reviewed.quantity : 'Absent',
+      conflict.live.present ? conflict.live.quantity : 'Absent', conflict.requested];
+  }));
+  if (!conflicts.length) byId('conflicts').replaceChildren();
+  byId('conflict').hidden = false;
+}
+async function refreshProposal() {
+  const proposal = await request(`/api/previews/${encodeURIComponent(recoveryPreviewId)}/refresh`, '{}');
+  byId('conflict').hidden = true;
+  if (proposal.state === 'superseded') {
+    clearPreview();
+    recoveryPreviewId = proposal.preview_id;
+    showConflicts([], 'proposal_superseded');
+    status('The saved successor was refreshed again. Load its successor; nothing has been applied by this request.');
+    return;
+  }
+  if (proposal.state === 'applied') {
+    clearPreview(); recoveryPreviewId = null; showReceipt(proposal.receipt);
+    status('This proposal was already applied. Its saved receipt is shown.');
+    await refresh(); await loadHistory();
+    return;
+  }
+  previewId = proposal.preview_id;
+  recoveryPreviewId = null;
+  diff(byId('diff'), proposal.changes);
+  byId('review').hidden = false;
+  status('Saved successor loaded. Inspect this snapshot and explicitly confirm again. If inventory changed again, confirmation will reject it safely.');
+  byId('review-title').tabIndex = -1;
+  byId('review-title').focus();
+}
+if (byId('proposal-refresh')) byId('proposal-refresh').addEventListener('click', () => action(refreshProposal));

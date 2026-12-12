@@ -96,6 +96,11 @@ class Handler(BaseHTTPRequestHandler):
             payload = json.loads(content)
             if not isinstance(payload, dict):
                 raise Invalid('Expected a JSON object.')
+            refresh_route = re.fullmatch(r'/api/previews/([0-9a-f-]{36})/refresh', self.path)
+            if refresh_route:
+                if payload:
+                    raise Invalid('Refresh accepts only the preview ID in the URL and an empty JSON object.')
+                return self.respond(200, self.server.inventory.refresh_proposal(refresh_route[1]))
             if self.path == '/api/apply':
                 if set(payload) != {'preview_id'} or not isinstance(payload['preview_id'], str):
                     raise Invalid('Apply accepts only a preview_id; approved values are stored on the server.')
@@ -112,15 +117,19 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(503, {'error': 'Database unavailable. Retry the request; for confirmation use the same preview ID.'})
         except sqlite3.DatabaseError:
             self.respond(500, {'error': 'Database request failed. For confirmation, retry the same preview ID safely.'})
+        except CompatibilityError as error:
+            self.respond(422, {'error': str(error)})
         except Conflict as error:
-            self.respond(409, {'error': str(error), 'requires_preview': True})
+            self.respond(409, {'error': str(error), 'requires_preview': error.code in ('stale_proposal', 'proposal_superseded'),
+                               'code': error.code, 'conflicts': error.conflicts})
         except (Invalid, ValueError, UnicodeDecodeError) as error:
             self.respond(400, {'error': str(error)})
 
 
 def make_server(database, port):
+    inventory = Inventory(database)
     server = ThreadingHTTPServer(('127.0.0.1', port), Handler)
-    server.inventory = Inventory(database)
+    server.inventory = inventory
     return server
 
 

@@ -4,12 +4,16 @@ import json
 import sqlite3
 import uuid
 from contextlib import contextmanager
+from proposals import validated_proposal, migrate_refresh_lineage, schema_version
 from history import receipt_page, stored_receipt
 from csv_preview import parse_csv, preview_rows, blank_line_count
 
 
 class Conflict(Exception):
-    pass
+    def __init__(self, message, conflicts=None, code='stale_proposal'):
+        super().__init__(message)
+        self.conflicts = conflicts or []
+        self.code = code
 
 
 class Invalid(Exception):
@@ -19,14 +23,14 @@ class Invalid(Exception):
 class Inventory:
     def __init__(self, path):
         self.path = path
-        with self.connection() as db:
-            db.executescript('''
-                CREATE TABLE IF NOT EXISTS inventory (
-                    id TEXT PRIMARY KEY, sku TEXT UNIQUE COLLATE BINARY NOT NULL,
-                    quantity INTEGER NOT NULL CHECK(quantity >= 0), version INTEGER NOT NULL);
-                CREATE TABLE IF NOT EXISTS proposals (
-                    id TEXT PRIMARY KEY, changes TEXT NOT NULL, receipt TEXT);
-            ''')
+        with self.transaction() as db:
+            schema_version(db)
+            db.execute('CREATE TABLE IF NOT EXISTS inventory ('
+                       'id TEXT PRIMARY KEY, sku TEXT UNIQUE COLLATE BINARY NOT NULL, '
+                       'quantity INTEGER NOT NULL CHECK(quantity >= 0), version INTEGER NOT NULL)')
+            db.execute('CREATE TABLE IF NOT EXISTS proposals ('
+                       'id TEXT PRIMARY KEY, changes TEXT NOT NULL, receipt TEXT)')
+            migrate_refresh_lineage(db)
             db.executemany('INSERT OR IGNORE INTO inventory VALUES (?, ?, ?, 1)',
                            [('seed-widget', 'WIDGET', 10), ('seed-steady', 'STEADY', 5)])
 
@@ -72,7 +76,7 @@ class Inventory:
             preview_id = None
             if not errors:
                 preview_id = str(uuid.uuid4())
-                db.execute('INSERT INTO proposals VALUES (?, ?, NULL)', (preview_id, json.dumps({'changes': changes, 'source_sha256': hashlib.sha256(content).hexdigest()})))
+                db.execute('INSERT INTO proposals (id, changes, receipt) VALUES (?, ?, NULL)', (preview_id, json.dumps({'changes': changes, 'source_sha256': hashlib.sha256(content).hexdigest()})))
         return {'preview_id': preview_id, 'changes': changes, 'errors': errors, 'blank_lines': blank_line_count(content) if not errors else None}
 
     def apply(self, preview_id):
@@ -82,7 +86,9 @@ class Inventory:
                 raise Invalid('Unknown preview. Upload and inspect a fresh preview.')
             if proposal['receipt'] is not None:
                 return json.loads(proposal['receipt'])
-            stored = json.loads(proposal['changes'])
+            if db.execute('SELECT id FROM proposals WHERE refreshed_from = ?', (preview_id,)).fetchone():
+                raise Conflict('Proposal was superseded. Load its saved successor and review it.', code='proposal_superseded')
+            stored = validated_proposal(proposal['changes'])
             changes = stored['changes']
             self.check_versions(db, changes)
             for change in changes:
@@ -104,14 +110,68 @@ class Inventory:
         return applied
 
     def check_versions(self, db, changes):
+        conflicts = self.conflicts(db, changes)
+        if conflicts:
+            raise Conflict('Inventory changed. Nothing applied. Review the conflicts and refresh the proposal.', conflicts)
+
+    def conflicts(self, db, changes):
+        conflicts = []
         for change in changes:
-            current = db.execute('SELECT id, version FROM inventory WHERE sku = ?', (change['sku'],)).fetchone()
-            if change['identity'] is None:
-                stale = current is not None
-            else:
-                stale = current is None or (current['id'], current['version']) != (change['identity'], change['version'])
-            if stale:
-                raise Conflict('Inventory changed. Nothing applied. Upload again, inspect the fresh preview and confirm again.')
+            live = db.execute('SELECT id, quantity, version FROM inventory WHERE sku = ?', (change['sku'],)).fetchone()
+            reason = self.conflict_reason(change, live)
+            if reason:
+                conflicts.append({'sku': change['sku'], 'reason': reason, 'requested': change['after'],
+                                  'reviewed': {'present': change['identity'] is not None, 'quantity': change['before'],
+                                               'identity': change['identity'], 'version': change['version']},
+                                  'live': {'present': live is not None, 'quantity': live['quantity'] if live else None,
+                                           'identity': live['id'] if live else None, 'version': live['version'] if live else None}})
+        return conflicts
+
+    @staticmethod
+    def conflict_reason(change, live):
+        if change['identity'] is None:
+            return 'created' if live is not None else None
+        if live is None:
+            return 'missing'
+        if live['id'] != change['identity']:
+            return 'replaced'
+        return 'version_changed' if live['version'] != change['version'] else None
+
+    def refresh_proposal(self, preview_id):
+        with self.transaction() as db:
+            parent = db.execute('SELECT * FROM proposals WHERE id = ?', (preview_id,)).fetchone()
+            if parent is None:
+                raise Invalid('Unknown preview. Re-upload the CSV.')
+            child = db.execute('SELECT * FROM proposals WHERE refreshed_from = ?', (preview_id,)).fetchone()
+            if child is not None:
+                descendant = db.execute('SELECT id FROM proposals WHERE refreshed_from = ?', (child['id'],)).fetchone()
+                if child['receipt'] is None and descendant is not None:
+                    return {'state': 'superseded', 'preview_id': child['id'], 'successor_id': descendant['id']}
+                return self.proposal_response(child)
+            if parent['receipt'] is not None:
+                return {'state': 'applied', 'receipt': json.loads(parent['receipt'])}
+            stored = validated_proposal(parent['changes'])
+            if not self.conflicts(db, stored['changes']):
+                raise Conflict('Proposal is still current. Review and confirm it.', code='proposal_current')
+            return self.create_successor(db, preview_id, stored)
+
+    def create_successor(self, db, parent_id, stored):
+        current = {row['sku']: dict(row) for row in db.execute('SELECT * FROM inventory')}
+        rows = [{'sku': row['sku'], 'quantity': row['after'], 'errors': []} for row in stored['changes']]
+        successor = {'source_sha256': stored['source_sha256'], 'changes': preview_rows(rows, current)}
+        identity = str(uuid.uuid4())
+        db.execute('INSERT INTO proposals (id, changes, refreshed_from) VALUES (?, ?, ?)',
+                   (identity, json.dumps(successor), parent_id))
+        return {'state': 'pending', 'preview_id': identity, 'changes': successor['changes'],
+                'source_sha256': stored['source_sha256'], 'refreshed_from': parent_id}
+
+    @staticmethod
+    def proposal_response(proposal):
+        if proposal['receipt'] is not None:
+            return {'state': 'applied', 'receipt': json.loads(proposal['receipt'])}
+        stored = validated_proposal(proposal['changes'])
+        return {'state': 'pending', 'preview_id': proposal['id'], 'changes': stored['changes'],
+                'source_sha256': stored['source_sha256'], 'refreshed_from': proposal['refreshed_from']}
 
     def write_change(self, db, change):
         if change['kind'] == 'new':
