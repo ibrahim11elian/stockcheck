@@ -1,12 +1,143 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Stockcheck · Inventory update</title><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script></head>
-<body><header><a class="brand" href="/">Stockcheck</a><span>Local synthetic inventory</span><a href="/demo" target="_blank" rel="noopener">Open demo editor in second tab</a></header>
-<main><h1>Check before you change.</h1><p class="intro">Upload a stock count, inspect every difference, then confirm the whole batch.</p>
-<section aria-labelledby="live-title"><div class="section-head"><h2 id="live-title">Live inventory</h2><button id="refresh" class="secondary">Refresh inventory</button></div><div id="inventory" tabindex="0" role="region" aria-label="Live inventory table"></div></section>
-<section aria-labelledby="upload-title"><h2 id="upload-title">Upload a stock count</h2><p id="upload-help">UTF-8 CSV with the exact header <code>sku,quantity</code>. Quantities replace current counts. SKUs match exactly, including case. Zero is valid. Maximum 64 KiB and 500 rows.</p><label for="file">CSV file</label><input id="file" aria-describedby="upload-help status" type="file" accept=".csv,text/csv"><button id="preview">Inspect CSV</button><p class="hint">Demo: choose <code>fixtures/update.csv</code> from this project.</p></section>
-<div id="status" role="status" aria-live="polite"></div>
-<section id="review" hidden aria-labelledby="review-title"><h2 id="review-title">Review proposed changes</h2><div id="diff" tabindex="0" role="region" aria-label="Proposed changes table"></div><p>No stock changes until you confirm. Any affected inventory edit invalidates this batch.</p><button id="confirm" disabled>Confirm entire batch</button></section>
-<section id="conflict" hidden aria-labelledby="conflict-title"><h2 id="conflict-title">Inventory changed since review</h2><p id="conflict-help">Nothing applied. Live values below were observed when confirmation failed. Refresh from the saved stock count, review the new diff, then confirm again.</p><div id="conflicts" tabindex="0" role="region" aria-label="Conflict comparison table"></div><button id="proposal-refresh">Refresh saved proposal</button></section>
-<section id="receipt" hidden aria-labelledby="receipt-title"><h2 id="receipt-title">Update receipt</h2><p id="receipt-id"></p><div id="receipt-changes" tabindex="0" role="region" aria-label="Receipt changes table"></div><p id="unchanged"></p><button id="retry" class="secondary">Retry confirmation · verify same receipt</button></section>
-<section aria-labelledby="history-title"><div class="section-head"><h2 id="history-title">Import history</h2><button id="history-refresh" class="secondary">Reload history</button></div><p>Successful imports, newest applied time first. Includes unchanged SKUs. New imports appear when you reload history.</p><form id="history-form"><label for="history-sku">Exact SKU filter (case-sensitive)</label><input id="history-sku" maxlength="64"><button>Filter history</button></form><div id="history-list"></div><button id="history-next" class="secondary" hidden>Older imports</button></section>
-</main><footer>Stockcheck prototype · Local fixtures only · No production data</footer></body></html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stockcheck · Import a stock count</title>
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body data-page="app">
+<a class="skip" href="#main">Skip to content</a>
+<div class="shell">
+  <header class="rail">
+    <a class="brand" href="#import" aria-label="Stockcheck, import a stock count">
+      <svg class="brand-mark" width="34" height="34" viewBox="0 0 34 34" aria-hidden="true"><circle cx="17" cy="17" r="15" fill="none" stroke="#ffffff" stroke-width="1.6"></circle><circle cx="17" cy="17" r="11" fill="none" stroke="#8fb0ff" stroke-width="1" stroke-dasharray="2 2"></circle><path d="M11.5 17.5l3.8 3.6 7.2-8" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+      <span class="brand-text"><span class="brand-name">Stockcheck</span><span class="brand-sub">Local synthetic inventory</span></span>
+    </a>
+    <nav class="nav" aria-label="Main">
+      <a id="nav-import" href="#import">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V4"></path><path d="M7.5 8.5L12 4l4.5 4.5"></path><path d="M4 15v3.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V15"></path></svg>
+        <span>Import count</span>
+      </a>
+      <a id="nav-history" href="#history">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"></circle><circle cx="12" cy="12" r="5.5" stroke-dasharray="2 2"></circle><path d="M12 9.5v2.7l1.8 1.2"></path></svg>
+        <span>Import history</span>
+      </a>
+    </nav>
+    <div class="rail-foot">
+      <div class="demo-box">
+        <span class="demo-title">Demo controls</span>
+        <a class="demo-link" href="/demo" target="_blank" rel="noopener">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h6v6"></path><path d="M20 4l-9 9"></path><path d="M18 14v4.5A1.5 1.5 0 0 1 16.5 20h-11A1.5 1.5 0 0 1 4 18.5v-11A1.5 1.5 0 0 1 5.5 6H10"></path></svg>
+          Demo editor (new tab)
+        </a>
+        <span class="demo-note">Edits stock directly and skips review. Use it to cause a conflict.</span>
+      </div>
+      <div class="local">
+        <span>Running locally</span>
+        <span class="mono" id="local-origin">127.0.0.1</span>
+      </div>
+    </div>
+  </header>
+
+  <main id="main" class="page" tabindex="-1">
+    <div id="status" class="status" role="status" aria-live="polite"></div>
+
+    <section id="view-import" class="view" aria-labelledby="import-title">
+      <div class="steps-bar">
+        <ol id="steps" class="steps" aria-label="Import steps"></ol>
+        <p id="steps-aside" class="steps-aside"></p>
+      </div>
+      <div class="page-head">
+        <h1 id="import-title" tabindex="-1">Import a stock count</h1>
+        <p id="import-sub" class="lede"></p>
+        <ul id="import-facts" class="facts" aria-label="Current state" hidden></ul>
+      </div>
+      <div class="grid">
+        <div class="col-main">
+          <section id="panel-file" class="card" aria-labelledby="file-title">
+            <div class="card-head">
+              <h2 id="file-title">Stock count file</h2>
+              <p class="muted">UTF-8 CSV. Synthetic data only, never production stock.</p>
+            </div>
+            <div class="drop" id="drop">
+              <span class="file-glyph mono" aria-hidden="true">CSV</span>
+              <span class="file-meta">
+                <span id="file-name" class="mono file-name">No file chosen</span>
+                <span id="file-info" class="muted">Choose a CSV or drop it here.</span>
+              </span>
+              <label class="btn btn-secondary" for="file" id="file-label">Choose file</label>
+              <input id="file" class="sr-only" type="file" accept=".csv,text/csv" aria-describedby="rules-summary">
+            </div>
+            <details class="rules" open>
+              <summary id="rules-summary">What the file must look like</summary>
+              <dl class="rules-grid">
+                <div><dt>Header</dt><dd>Exactly <code class="mono">sku,quantity</code></dd></div>
+                <div><dt>Quantities</dt><dd>Whole numbers 0–1,000,000. They replace the live count.</dd></div>
+                <div><dt>SKUs</dt><dd>Matched exactly, including case. Nothing is trimmed.</dd></div>
+                <div><dt>Limits</dt><dd>64 KiB and 500 rows. A duplicate SKU blocks the file.</dd></div>
+              </dl>
+            </details>
+            <div class="card-foot">
+              <button id="inspect" class="btn btn-primary" type="button">Inspect CSV</button>
+              <span class="muted">Nothing changes yet. You check every difference next.</span>
+            </div>
+          </section>
+          <div id="panel-stage"></div>
+        </div>
+        <aside id="import-side" class="col-side" aria-label="Live stock and details"></aside>
+      </div>
+    </section>
+
+    <section id="view-history" class="view" aria-labelledby="history-title" hidden>
+      <div class="page-head">
+        <h1 id="history-title" tabindex="-1">Import history</h1>
+        <p class="lede">Every confirmed batch is entered here with its stamped receipt. Reopen any of them after a refresh or a restart.</p>
+      </div>
+      <section class="card" aria-labelledby="history-list-title">
+        <h2 id="history-list-title" class="sr-only">Receipts</h2>
+        <form id="history-form" class="filter" role="search" aria-label="Filter receipts">
+          <div class="filter-field">
+            <label for="history-sku">Filter by SKU</label>
+            <div class="search">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"></circle><path d="M16 16l4 4"></path></svg>
+              <input id="history-sku" class="mono" type="text" list="known-skus" maxlength="64" autocomplete="off" spellcheck="false" aria-describedby="history-help">
+              <button id="history-clear" class="icon-btn" type="button" aria-label="Clear SKU filter" hidden>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg>
+              </button>
+            </div>
+            <datalist id="known-skus"></datalist>
+          </div>
+          <button class="btn btn-secondary" type="submit">Filter</button>
+          <div class="filter-note">
+            <p id="history-summary" class="strong"></p>
+            <p id="history-help" class="muted">Pick from known SKUs or type one exactly. Case matters.</p>
+          </div>
+        </form>
+        <div id="history-body"></div>
+      </section>
+      <p class="aside-note">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M12 11v5.5"></path><path d="M12 7.5h.01"></path></svg>
+        <span>History lists confirmed batches only. Returned batches and direct edits, such as the demo editor’s, don’t create receipts.</span>
+      </p>
+    </section>
+
+    <section id="view-receipt" class="view" aria-labelledby="receipt-view-title" hidden>
+      <nav class="crumbs" aria-label="Breadcrumb"><ol id="crumbs"></ol></nav>
+      <div class="page-head page-head-row">
+        <div>
+          <h1 id="receipt-view-title" tabindex="-1">Receipt</h1>
+          <p id="receipt-view-sub" class="lede"></p>
+        </div>
+        <div id="receipt-nav" class="head-actions"></div>
+      </div>
+      <div class="grid">
+        <div id="receipt-main" class="col-main"></div>
+        <aside id="receipt-side" class="col-side" aria-label="Related receipts"></aside>
+      </div>
+    </section>
+  </main>
+</div>
+</body>
+</html>

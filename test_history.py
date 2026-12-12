@@ -22,11 +22,22 @@ class HistoryTests(unittest.TestCase):
         page = reopened.history(history_options({'sku': ['WIDGET']}))
         self.assertEqual([r['preview_id'] for r in page['receipts']], [receipt['preview_id']])
         self.assertEqual(page['receipts'][0]['unchanged_count'], 2)
+        self.assertEqual(page['receipts'][0]['changes'], [])
+        self.assertEqual(page['receipts'][0]['match'], {'sku': 'WIDGET', 'kind': 'unchanged', 'before': 10, 'after': 10})
         reopened.demo_edit('WIDGET', 99)
         self.assertEqual(reopened.receipt(receipt['preview_id']), receipt)
         self.assertIsNone(reopened.receipt('missing'))
         pending = reopened.preview(b'sku,quantity\nWIDGET,10')
         self.assertIsNone(reopened.receipt(pending['preview_id']))
+
+    def test_summary_lists_changed_skus_and_filtered_row(self):
+        self.applied(b'sku,quantity\nWIDGET,14\nNEW-SKU,3\nSTEADY,5')
+        row = self.store.history(history_options({'sku': ['WIDGET']}))['receipts'][0]
+        self.assertEqual(row['changes'], [{'sku': 'WIDGET', 'kind': 'changed', 'before': 10, 'after': 14},
+                                          {'sku': 'NEW-SKU', 'kind': 'new', 'before': None, 'after': 3}])
+        self.assertEqual(row['match'], {'sku': 'WIDGET', 'kind': 'changed', 'before': 10, 'after': 14})
+        self.assertRegex(row['source_sha256'], '^[0-9a-f]{64}$')
+        self.assertNotIn('match', self.store.history(history_options({}))['receipts'][0])
 
     def test_tie_order_keyset_and_filter_binding(self):
         receipts = [self.applied(f'sku,quantity\nA,{number}'.encode()) for number in range(4)]

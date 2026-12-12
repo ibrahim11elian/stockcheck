@@ -33,21 +33,25 @@ filename. The server always binds to 127.0.0.1. No remotes or deployment are nee
 2. Choose `fixtures/duplicates.csv`, then **Inspect CSV**. All five duplicate
    occurrences are errors; confirmation is disabled.
 3. Choose `fixtures/update.csv`. Inspect WIDGET 10→14, NEW-SKU absent→3 and
-   STEADY unchanged. Confirm, then retry confirmation: the receipt is identical.
+   STEADY unchanged. Click **Confirm 2 changes**, then **Re-send this confirmation**:
+   the same receipt comes back, with the same ID and time.
 4. Reload the page, or restart the server using the same database. **Import
    history** lists that success. Filter exact `STEADY`: it matches the unchanged
-   row. Filter `steady`: it does not match. Open the original receipt from history.
-5. WIDGET is now 14 after the successful import. Open the **demo editor in second
-   tab**, set WIDGET=10 and save. In the first
+   row. Filter `steady`: it does not match, and the page offers `STEADY` instead.
+   Open the original receipt from history; its `#receipt/<preview id>` link
+   survives a reload.
+5. WIDGET is now 14 after the successful import. Open **Demo editor (new tab)** from the
+   side menu, set WIDGET=10 and save. In the first
    tab choose `fixtures/recovery.csv`, which adds RECOVERY-NEW=3 and requests
    WIDGET=14 while STEADY stays 5. Inspect the proposed changes.
 6. In the demo editor set WIDGET=9 and save. Confirm the pending first-tab batch.
-   The conflict table shows reviewed 10/live 9/requested 14. Nothing applies:
-   WIDGET stays 9 and RECOVERY-NEW remains absent.
-7. Click **Refresh saved proposal** without uploading again. Inspect WIDGET 9→14
-   and RECOVERY-NEW absent→3. Refresh alone changes no inventory.
-8. Explicitly **Confirm entire batch** again. Inspect the receipt and separate
-   unchanged count. Retry confirmation to verify the identical saved receipt.
+   The returned screen shows WIDGET as you reviewed 10, live now 9, CSV proposes 14.
+   Nothing applies: WIDGET stays 9 and RECOVERY-NEW remains absent.
+7. Click **Generate fresh preview** without uploading again. The moved WIDGET row
+   is highlighted (9→14, was 10 and +4). Refresh alone changes no inventory.
+8. Explicitly confirm again: the button names the moved change,
+   **Confirm batch · WIDGET +5**. Inspect the stamped receipt and separate
+   unchanged count. **Re-send this confirmation** returns the identical receipt.
 
 For a version-only conflict, inspect a proposal, change WIDGET away from its
 reviewed quantity and back in the demo tab, then confirm. Equal quantities still
@@ -70,7 +74,7 @@ physical line. Any error prevents confirmation of the whole file.
 
 History reads existing successful receipts after reload/restart. Exact SKU filtering
 includes every original accepted row, even when unchanged. Pagination defaults to
-20 and allows 1–50 results; **Older imports** appends the next page. Sorting uses
+20 and allows 1–50 results; **Load older receipts** appends the next page. Sorting uses
 normalized UTC applied time plus receipt UUID as tie-break, newest first. Reload
 starts a fresh live listing; it is not a frozen snapshot or strict commit-order
 feed. Clock-regressed imports may appear only after reload. History scans stored

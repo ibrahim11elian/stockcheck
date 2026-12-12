@@ -30,7 +30,7 @@ class HttpTests(unittest.TestCase):
 
     def test_actual_http_demo_and_payload_binding(self):
         with urllib.request.urlopen(self.url) as response:
-            self.assertIn(b'Check before you change.', response.read())
+            self.assertIn(b'<h1 id="import-title" tabindex="-1">Import a stock count</h1>', response.read())
         content = b'sku,quantity\nWIDGET,14\nNEW-SKU,3\nSTEADY,5\n'
         _, preview = self.post('/api/preview', content)
         self.assertEqual(preview['changes'][0]['before'], 10)

@@ -100,12 +100,23 @@ def receipt_page(proposals, options):
         receipt = stored_receipt(proposal['receipt'])
         key = receipt_key(receipt)
         changes = proposal_changes(proposal['changes'])
-        if (sku is None or any(row['sku'] == sku for row in changes)) and (before is None or key < before):
-            matches.append((key, proposal['id'], receipt))
+        match = next((row for row in changes if row['sku'] == sku), None) if sku is not None else None
+        if (sku is None or match is not None) and (before is None or key < before):
+            matches.append((key, proposal['id'], receipt, match))
     matches.sort(key=lambda entry: entry[0], reverse=True)
     page = matches[:limit]
-    summaries = [{'preview_id': identity, 'receipt_id': receipt['receipt_id'], 'applied_at': receipt['applied_at'],
-                  'changed_count': sum(row.get('kind') == 'changed' for row in receipt['changes']),
-                  'new_count': sum(row.get('kind') == 'new' for row in receipt['changes']),
-                  'unchanged_count': receipt['unchanged_count']} for _, identity, receipt in page]
+    summaries = [summary(identity, receipt, match) for _, identity, receipt, match in page]
     return {'receipts': summaries, 'next_cursor': encode_cursor(page[-1][0], sku) if len(matches) > limit else None}
+
+
+def summary(identity, receipt, match):
+    """One history row: counts, the changed SKUs and, when filtered, the matched SKU's stored row."""
+    row = {'preview_id': identity, 'receipt_id': receipt['receipt_id'], 'applied_at': receipt['applied_at'],
+           'source_sha256': receipt.get('source_sha256'),
+           'changed_count': sum(change['kind'] == 'changed' for change in receipt['changes']),
+           'new_count': sum(change['kind'] == 'new' for change in receipt['changes']),
+           'unchanged_count': receipt['unchanged_count'],
+           'changes': [{field: change[field] for field in ('sku', 'kind', 'before', 'after')} for change in receipt['changes']]}
+    if match is not None:
+        row['match'] = {'sku': match['sku'], 'kind': match.get('kind'), 'before': match.get('before'), 'after': match.get('after')}
+    return row
