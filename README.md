@@ -2,77 +2,111 @@
 
 Preview the change. Prove what applied.
 
-A local stock-count reconciliation prototype. Every CSV quantity is an absolute
-target count. All inventory and fixtures are synthetic; do not upload production data.
+A local stock-count reconciliation prototype. CSV quantities are absolute target
+counts. All inventory and fixtures are synthetic; do not upload production data.
+Python standard library, SQLite and plain browser HTML/CSS/JavaScript.
 
 ## Run
 
-Requires Python 3.9 or newer; no third-party dependencies.
+Requires Python 3.9 or newer; no third-party dependencies. From the project root:
 
 ```sh
-# From the project root
 python3 server.py
 ```
 
 Open http://127.0.0.1:8765. Stop with Ctrl-C. The default ignored database is
-`stockcheck.sqlite3` beside `server.py`. It persists across restarts. To start a
-fresh demo without deleting an existing database, use a new database filename:
+`stockcheck.sqlite3` beside `server.py`; inventory, proposals and receipts persist
+across restarts. Startup upgrades the supported v1 schema transactionally.
+
+For a fresh demo without deleting an existing database, choose an unused filename:
 
 ```sh
-python3 server.py --db /tmp/stockcheck-fresh-demo.sqlite3 --port 8766
+python3 server.py --db /tmp/stockcheck-v2-demo.sqlite3 --port 8768
 ```
 
-Open http://127.0.0.1:8766 for that command. Choose another new filename if it
-already exists. The app always binds to 127.0.0.1; there are no remotes or deployment.
-The second-tab editor is deliberately visible and bypasses approval for demo edits.
+Open http://127.0.0.1:8768. If that database already exists, choose a different
+filename. The server always binds to 127.0.0.1. No remotes or deployment are needed.
 
-## Browser demo
+## Demo: history and safe conflict recovery
 
 1. On a fresh database, live stock is WIDGET=10 and STEADY=5.
-2. Upload `fixtures/duplicates.csv`, click **Inspect CSV**. All five duplicate
+2. Choose `fixtures/duplicates.csv`, then **Inspect CSV**. All five duplicate
    occurrences are errors; confirmation is disabled.
-3. Choose `fixtures/update.csv`, click **Inspect CSV**. Inspect WIDGET 10→14,
-   NEW-SKU absent→3 and STEADY 5→5 unchanged.
-4. Open **demo editor in second tab**. Save WIDGET=9.
-5. In the first tab, confirm the pending batch. The conflict message says nothing
-   applied. Live stock stays WIDGET=9, STEADY=5; NEW-SKU remains absent.
-6. Click **Inspect CSV** again. Inspect WIDGET 9→14, then explicitly confirm.
-7. The receipt shows the actual changes and one unchanged SKU separately.
-   Click **Retry confirmation · verify same receipt**: the receipt ID, timestamp,
-   fingerprint and changes remain the same, without a second application.
+3. Choose `fixtures/update.csv`. Inspect WIDGET 10→14, NEW-SKU absent→3 and
+   STEADY unchanged. Confirm, then retry confirmation: the receipt is identical.
+4. Reload the page, or restart the server using the same database. **Import
+   history** lists that success. Filter exact `STEADY`: it matches the unchanged
+   row. Filter `steady`: it does not match. Open the original receipt from history.
+5. WIDGET is now 14 after the successful import. Open the **demo editor in second
+   tab**, set WIDGET=10 and save. In the first
+   tab choose `fixtures/recovery.csv`, which adds RECOVERY-NEW=3 and requests
+   WIDGET=14 while STEADY stays 5. Inspect the proposed changes.
+6. In the demo editor set WIDGET=9 and save. Confirm the pending first-tab batch.
+   The conflict table shows reviewed 10/live 9/requested 14. Nothing applies:
+   WIDGET stays 9 and RECOVERY-NEW remains absent.
+7. Click **Refresh saved proposal** without uploading again. Inspect WIDGET 9→14
+   and RECOVERY-NEW absent→3. Refresh alone changes no inventory.
+8. Explicitly **Confirm entire batch** again. Inspect the receipt and separate
+   unchanged count. Retry confirmation to verify the identical saved receipt.
 
-A response lost before the receipt renders can be retried with the same enabled
-Confirm button. A conflict invalidates that preview and requires another inspection.
+For a version-only conflict, inspect a proposal, change WIDGET away from its
+reviewed quantity and back in the demo tab, then confirm. Equal quantities still
+conflict because the version changed. History records successful imports only.
 
 ## CSV contract
 
-Exact header `sku,quantity`; UTF-8, optional UTF-8 BOM; ordinary CSV quoting and
+Exact header `sku,quantity`; UTF-8 with optional BOM; ordinary CSV quoting and
 CRLF supported through Python's `csv` parser. No mapping or normalization.
-SKU: 1–64 Unicode code points, case-sensitive exact match, no edge whitespace,
-control, format or line/paragraph separator characters. Unicode normalization is
-not performed, so composed and decomposed forms are distinct. Leading SKU zeros
-are preserved. Quantity: 1–7 ASCII digits, integer 0–1000000; leading zeros accepted.
-Blank physical lines are ignored and counted. Empty cells, whitespace records,
-wrong field counts, malformed quoting and header-only files are errors. Error
-numbers identify the starting physical line of the record. Maximum 64 KiB raw
-bytes and 500 nonblank data records. Every duplicate occurrence is blocked,
-including rows that also have field-count or quantity errors. Any error blocks
-confirmation of the entire file.
+SKU: 1–64 Unicode code points, exact case-sensitive matching, no edge whitespace,
+control/format or line/paragraph separators. Composed/decomposed Unicode forms
+remain distinct; leading SKU zeros are preserved. Quantity: 1–7 ASCII digits,
+integer 0–1000000; leading zeros accepted. Blank physical lines are ignored and
+counted. Empty cells, whitespace records, bad field counts, malformed quoting,
+empty/header-only files and every duplicate occurrence are blocked. Maximum 64 KiB
+raw bytes and 500 nonblank data records. Errors identify the record's starting
+physical line. Any error prevents confirmation of the whole file.
 
-## Consistency and receipt
+## History and receipts
 
-Server-stored proposals bind exact SKU, stable row ID and monotonic version.
-New rows record expected absence. All affected rows, including unchanged rows,
-are checked under SQLite `BEGIN IMMEDIATE` before any inventory write. An edit
-away and back still changes the version. A stale batch writes nothing and
-creates no receipt. Fresh preview and explicit confirmation are required.
+History reads existing successful receipts after reload/restart. Exact SKU filtering
+includes every original accepted row, even when unchanged. Pagination defaults to
+20 and allows 1–50 results; **Older imports** appends the next page. Sorting uses
+normalized UTC applied time plus receipt UUID as tie-break, newest first. Reload
+starts a fresh live listing; it is not a frozen snapshot or strict commit-order
+feed. Clock-regressed imports may appear only after reload. History scans stored
+successes in Python; page limits bound response size, not scan cost.
 
-Apply accepts only the preview ID; replacement values are rejected by HTTP.
-A successful receipt and the inventory changes commit in the same transaction.
-Duplicate confirmation and retry after reopening return the stored receipt.
-Receipts include actual before/after changes, separate unchanged count, UTC
-timestamp, source SHA-256 fingerprint, receipt ID and preview ID. A conflict is
-an error response, never a successful receipt. Failed-attempt history is not stored.
+Receipt detail returns the stored successful record, never recomputed live stock.
+Receipts include actual before/after changes, separate unchanged count, UTC time,
+original CSV SHA-256, receipt/preview IDs and resulting IDs/versions. Legacy optional
+metadata may be unavailable; unknown sort evidence is never invented. Unsupported
+history records produce explicit 422 rather than silently disappearing.
+
+## Consistency and recovery
+
+Stored proposals bind exact SKU, stable identity and monotonic version. New SKUs
+must still be absent; unchanged rows are checked too. Apply accepts only the preview
+ID. All checks, inventory writes and successful receipt storage share one SQLite
+`BEGIN IMMEDIATE` transaction. Any stale row rejects the entire batch with zero
+writes. Duplicate confirmation or a lost-response retry returns the saved receipt.
+
+Conflict responses include every mismatch, explicit absence versus zero,
+reviewed/live identity and version, and requested quantity. The browser displays
+reviewed/live/requested quantities and the conflict reason. They describe live stock at rejection,
+not a guarantee that it stays current. Refresh uses server-stored validated intent
+and the original fingerprint; no file re-upload or browser replacement values.
+It creates a new immutable proposal and always requires explicit confirmation.
+
+Current proposals cannot refresh; applied proposals return their receipt. A stale
+parent has one unique saved successor. Repeated refresh returns that same successor
+or its receipt when applied. A saved successor can itself be stale; confirm rejects
+it and refreshing that successor creates the next generation. If it has already
+been superseded, the response says so and the UI offers to load its next successor.
+The old parent is never rewritten and cannot be applied once superseded.
+
+Invalid/unsupported legacy pending shapes return 422 and require re-upload. Existing
+successful receipt retry remains available without rewriting its original blobs.
+No failed-attempt history is stored. See [architecture and transaction diagrams](ARCHITECTURE.md).
 
 ## Verification
 
@@ -81,16 +115,20 @@ python3 -m unittest -v
 node --check web/app.js
 ```
 
-Node is optional and only used for this JavaScript syntax check, not to run the app.
-Tests use temporary databases and include rollback after a forced mid-apply failure,
-change-away/back, overlapping creates, concurrent duplicate confirmation, HTTP
-payload binding, stale zero writes and durable receipt retry.
+Node is optional, used only for the JavaScript syntax check. Tests use temporary
+synthetic databases; the test suite covers the inventory consistency guarantees.
 
 ## Prototype limits
 
-Loopback demo only; no authentication, production integrations, deletion, rollback
-engine, role system, generic mapping, runtime AI or fuzzy matching. Proposals and
-receipts are retained locally without expiry or cleanup. Direct database edits that
-skip version updates are outside the app's supported write paths. A database lock
-lasting beyond the SQLite timeout returns a retryable HTTP 503; retry the same
-preview ID safely. No scale or production-readiness claim.
+Loopback only; no authentication, production integrations, deletion, undo/rollback
+engine, roles, generic mapping, runtime AI or fuzzy matching. The visible demo
+editor deliberately bypasses approval and prevents treating this as ready for
+public hosting. Proposals and receipts have no retention cleanup. Direct database
+edits skipping version updates are unsupported.
+
+Database write failures map to retryable/classified responses; retry confirmation
+using the same preview ID. Unexpected exceptions or inventory-read database errors
+can still close a request. Very large direct uploads may reset the connection;
+normal browser uploads are checked for size before sending. Screen-reader behavior,
+real-device interaction and emulated-viewport keyboard operation remain unverified.
+No production-readiness or scale claim; no deployment was performed.
