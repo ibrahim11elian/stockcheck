@@ -2,9 +2,26 @@
 
 Preview the change. Prove what applied.
 
-A local stock-count reconciliation prototype. CSV quantities are absolute target
-counts. All inventory and fixtures are synthetic; do not upload production data.
-Python standard library, SQLite and plain browser HTML/CSS/JavaScript.
+Stockcheck compares a CSV from a physical stocktake with the existing recorded
+count for each exact SKU in its local SQLite inventory. The app starts with
+synthetic demo stock; it is not connected to a warehouse or an inventory service.
+All inventory and fixtures are synthetic. Do not upload production data.
+
+Workers physically recount stock because returns, damage, missed transactions,
+miscounts and other mistakes can make the records drift from what is on the shelf.
+Use Stockcheck for a stocktake, a store recount or a count correction. Each CSV
+quantity is an absolute count to record, not an amount to add or subtract. This is
+not real-time stock tracking or a delivery/receiving workflow.
+
+For example, the database records 10 units and a worker counts 14. The preview
+shows 10→14. If the recorded count changes to 9 before confirmation, 9 is the newer
+recorded value—not proof that there are physically 9 units. Investigate which count
+is correct before replacing it. Stockcheck rejects the stale batch without writing
+anything, then lets you generate a fresh preview from the saved CSV intent and
+explicitly confirm again after checking it. Refresh is not a decision about which
+physical count is true.
+
+Built with the Python standard library, SQLite and plain HTML/CSS/JavaScript.
 
 ## Run
 
@@ -120,7 +137,11 @@ node --check web/app.js
 ```
 
 Node is optional, used only for the JavaScript syntax check. Tests use temporary
-synthetic databases; the test suite covers the inventory consistency guarantees.
+synthetic databases and cover strict CSV validation, exact-SKU history membership
+including unchanged rows, pagination, all-or-nothing stale rejection, concurrent
+creation and confirmation, saved receipt retry, refresh lineage and legacy migration.
+The suite checks backend behavior and HTTP responses; the browser's navigation and
+rendering also need entry-point checks.
 
 ## Prototype limits
 
