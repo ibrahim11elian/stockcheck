@@ -1,0 +1,85 @@
+import json
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+from server import make_server
+
+
+class HttpTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.server = make_server(str(Path(directory.name) / 'http.sqlite3'), 0)
+        worker = threading.Thread(target=self.server.serve_forever, daemon=True)
+        worker.start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.url = f'http://127.0.0.1:{self.server.server_port}'
+
+    def post(self, path, payload):
+        encoded = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
+        request = urllib.request.Request(self.url + path, data=encoded, method='POST')
+        try:
+            with urllib.request.urlopen(request) as response:
+                return response.status, json.load(response)
+        except urllib.error.HTTPError as response:
+            return response.code, json.load(response)
+
+    def test_actual_http_demo_and_payload_binding(self):
+        with urllib.request.urlopen(self.url) as response:
+            self.assertIn(b'Check before you change.', response.read())
+        content = b'sku,quantity\nWIDGET,14\nNEW-SKU,3\nSTEADY,5\n'
+        _, preview = self.post('/api/preview', content)
+        self.assertEqual(preview['changes'][0]['before'], 10)
+        status, _ = self.post('/api/apply', {'preview_id': preview['preview_id'], 'changes': []})
+        self.assertEqual(status, 400)
+        self.assertEqual(self.post('/api/demo-edit', {'sku': 'WIDGET', 'quantity': 9})[0], 200)
+        status, conflict = self.post('/api/apply', {'preview_id': preview['preview_id']})
+        self.assertEqual(status, 409)
+        self.assertNotIn('receipt_id', conflict)
+        self.assertEqual({r['sku']: r['quantity'] for r in self.server.inventory.inventory()}, {'WIDGET': 9, 'STEADY': 5})
+        _, fresh = self.post('/api/preview', content)
+        self.assertEqual(fresh['changes'][0]['before'], 9)
+        _, receipt = self.post('/api/apply', {'preview_id': fresh['preview_id']})
+        self.assertEqual(self.post('/api/apply', {'preview_id': fresh['preview_id']})[1], receipt)
+        self.assertEqual(len(receipt['source_sha256']), 64)
+        self.assertTrue(receipt['applied_at'])
+
+    def test_invalid_and_bounded_requests(self):
+        _, invalid = self.post('/api/preview', b'sku,quantity\nA,1\nA,2')
+        self.assertIsNone(invalid['preview_id'])
+        self.assertEqual(self.post('/api/preview', b'x' * 65537)[0], 400)
+        self.assertEqual(self.post('/api/demo-edit', {'sku': 'A', 'quantity': True})[0], 400)
+        self.assertEqual(self.post('/api/apply', [1])[0], 400)
+
+    def test_database_unavailable_preserves_retry(self):
+        import sqlite3
+        from unittest.mock import patch
+        _, preview = self.post('/api/preview', b'sku,quantity\nWIDGET,14')
+        with patch.object(self.server.inventory, 'apply', side_effect=sqlite3.OperationalError('database is locked')):
+            status, failure = self.post('/api/apply', {'preview_id': preview['preview_id']})
+        self.assertEqual(status, 503)
+        self.assertNotIn('receipt_id', failure)
+        self.assertEqual(self.server.inventory.inventory()[-1]['quantity'], 10)
+        status, receipt = self.post('/api/apply', {'preview_id': preview['preview_id']})
+        self.assertEqual(status, 200)
+        self.assertEqual(receipt['changes'][0]['after'], 14)
+
+    def test_local_origin_and_database_error_responses(self):
+        from unittest.mock import patch
+        import sqlite3
+        for method, headers in [('GET', {'Host': 'example.invalid'}), ('POST', {'Origin': 'http://example.invalid'})]:
+            request = urllib.request.Request(self.url + '/api/inventory', data=b'{}' if method == 'POST' else None, headers=headers, method=method)
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                urllib.request.urlopen(request)
+            self.assertEqual(caught.exception.code, 403)
+            caught.exception.close()
+        _, preview = self.post('/api/preview', b'sku,quantity\nWIDGET,14')
+        with patch.object(self.server.inventory, 'apply', side_effect=sqlite3.IntegrityError('test failure')):
+            status, failure = self.post('/api/apply', {'preview_id': preview['preview_id']})
+        self.assertEqual(status, 500)
+        self.assertNotIn('receipt_id', failure)
+        self.assertEqual(self.post('/api/apply', {'preview_id': preview['preview_id']})[0], 200)
