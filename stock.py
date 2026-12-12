@@ -4,6 +4,7 @@ import json
 import sqlite3
 import uuid
 from contextlib import contextmanager
+from history import receipt_page, stored_receipt
 from csv_preview import parse_csv, preview_rows, blank_line_count
 
 
@@ -52,6 +53,16 @@ class Inventory:
     def inventory(self):
         with self.connection() as db:
             return [dict(row) for row in db.execute('SELECT * FROM inventory ORDER BY sku')]
+
+    def history(self, options):
+        with self.connection() as db:
+            proposals = db.execute('SELECT id, changes, receipt FROM proposals WHERE receipt IS NOT NULL').fetchall()
+        return receipt_page(proposals, options)
+
+    def receipt(self, preview_id):
+        with self.connection() as db:
+            proposal = db.execute('SELECT receipt FROM proposals WHERE id = ?', (preview_id,)).fetchone()
+        return stored_receipt(proposal['receipt']) if proposal and proposal['receipt'] is not None else None
 
     def preview(self, content):
         rows, errors = parse_csv(content)

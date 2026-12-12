@@ -3,6 +3,9 @@ const byId = id => document.getElementById(id);
 let previewId = null;
 let receiptPreviewId = null;
 let busy = false;
+let historyCursor = null;
+let historySku = '';
+let historyRows = [];
 
 function status(message, kind = '') {
   byId('status').textContent = message;
@@ -53,6 +56,7 @@ async function action(operation) {
     busy = false;
     controls.forEach(control => { control.disabled = false; });
     if (byId('confirm')) byId('confirm').disabled = !previewId;
+    if (document.activeElement !== document.body && !controls.includes(document.activeElement)) return;
     if (initiatingControl !== document.body && initiatingControl.isConnected &&
         !initiatingControl.disabled && initiatingControl.getClientRects().length) {
       initiatingControl.focus();
@@ -90,13 +94,10 @@ async function confirm(id) {
   try {
     const receipt = await request('/api/apply', JSON.stringify({preview_id: id}));
     clearPreview();
-    receiptPreviewId = receipt.preview_id;
-    byId('receipt-id').textContent = `Receipt ${receipt.receipt_id} · Applied ${receipt.applied_at} · Source SHA-256 ${receipt.source_sha256} · Preview ${receipt.preview_id}`;
-    diff(byId('receipt-changes'), receipt.changes);
-    byId('unchanged').textContent = `${receipt.unchanged_count} unchanged SKU(s).`;
-    byId('receipt').hidden = false;
+    showReceipt(receipt);
     status('Batch confirmed. Receipt saved with the inventory update.', 'success');
     await refresh();
+    await loadHistory();
   } catch (error) {
     if (error.conflict) { clearPreview(); await refresh(); }
     throw error;
@@ -117,4 +118,50 @@ if (byId('demo-form')) byId('demo-form').addEventListener('submit', event => {
     await refresh();
   });
 });
-action(refresh);
+action(async () => { await refresh(); if (byId('history-list')) await loadHistory(); });
+
+function showReceipt(receipt) {
+  receiptPreviewId = receipt.preview_id;
+  byId('receipt-id').textContent = `Receipt ${receipt.receipt_id} · Applied ${receipt.applied_at || 'Unavailable'} · Source SHA-256 ${receipt.source_sha256 || 'Unavailable'} · Preview ${receipt.preview_id}`;
+  diff(byId('receipt-changes'), receipt.changes);
+  byId('unchanged').textContent = `${receipt.unchanged_count} unchanged SKU(s).`;
+  byId('receipt').hidden = false;
+}
+async function loadHistory(cursor = null, sku = historySku) {
+  const query = new URLSearchParams();
+  if (sku) query.set('sku', sku);
+  if (cursor) query.set('cursor', cursor);
+  const page = await request(`/api/receipts?${query}`);
+  historySku = sku;
+  historyRows = cursor ? historyRows.concat(page.receipts) : page.receipts;
+  historyCursor = page.next_cursor;
+  const list = byId('history-list');
+  list.replaceChildren();
+  const filterLabel = document.createElement('p');
+  filterLabel.textContent = historySku ? `Showing exact SKU: ${historySku}` : 'Showing all successful imports.';
+  list.append(filterLabel);
+  if (!historyRows.length) list.append(document.createTextNode('No successful imports match this filter.'));
+  historyRows.forEach(receipt => {
+    const entry = document.createElement('p');
+    const button = document.createElement('button');
+    button.className = 'secondary';
+    button.textContent = `View receipt ${receipt.receipt_id}`;
+    button.addEventListener('click', () => action(async () => {
+      showReceipt(await request(`/api/receipts/${encodeURIComponent(receipt.preview_id)}`));
+      byId('receipt-title').tabIndex = -1;
+      byId('receipt-title').focus();
+      status('Saved receipt loaded. It records the original applied changes.');
+    }));
+    entry.textContent = `${receipt.applied_at} · ${receipt.changed_count} changed, ${receipt.new_count} new, ${receipt.unchanged_count} unchanged `;
+    entry.append(button); list.append(entry);
+  });
+  byId('history-next').hidden = !historyCursor;
+}
+if (byId('history-form')) {
+  byId('history-form').addEventListener('submit', event => {
+    event.preventDefault();
+    action(async () => { await loadHistory(null, byId('history-sku').value); status('History filter applied.'); });
+  });
+  byId('history-refresh').addEventListener('click', () => action(async () => { await loadHistory(); status('History reloaded.'); }));
+  byId('history-next').addEventListener('click', () => action(() => loadHistory(historyCursor)));
+}

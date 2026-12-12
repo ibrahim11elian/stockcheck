@@ -5,6 +5,8 @@ import socket
 import sqlite3
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import urlsplit, parse_qs
+from history import CompatibilityError, history_options
 from stock import Conflict, Invalid, Inventory
 from csv_preview import MAX_BYTES
 
@@ -32,6 +34,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.local_host():
             return self.respond(403, {'error': 'Use the local app origin.'})
+        if self.path.startswith('/api/receipts'):
+            return self.get_receipts()
         if self.path == '/api/inventory':
             return self.respond(200, self.server.inventory.inventory())
         files = {'/': ('index.html', 'text/html'), '/app.js': ('app.js', 'text/javascript'),
@@ -46,6 +50,26 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'")
         self.end_headers()
         self.wfile.write(content)
+
+    def get_receipts(self):
+        try:
+            if len(self.path) > 4096:
+                raise ValueError('History query is too long.')
+            route = urlsplit(self.path)
+            if route.path == '/api/receipts':
+                options = history_options(parse_qs(route.query, keep_blank_values=True, errors='strict'))
+                return self.respond(200, self.server.inventory.history(options))
+            identity = route.path.removeprefix('/api/receipts/')
+            if route.query or route.path != '/api/receipts/' + identity or not identity or '/' in identity:
+                raise ValueError('Invalid receipt detail path.')
+            receipt = self.server.inventory.receipt(identity)
+            return self.respond(200, receipt) if receipt is not None else self.respond(404, {'error': 'Receipt not found.'})
+        except CompatibilityError as error:
+            self.respond(422, {'error': str(error)})
+        except (ValueError, UnicodeError) as error:
+            self.respond(400, {'error': str(error)})
+        except sqlite3.DatabaseError:
+            self.respond(503, {'error': 'History unavailable. Retry loading history.'})
 
     def request_body(self):
         if self.headers.get('Transfer-Encoding'):

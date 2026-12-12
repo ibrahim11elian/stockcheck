@@ -83,3 +83,31 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(status, 500)
         self.assertNotIn('receipt_id', failure)
         self.assertEqual(self.post('/api/apply', {'preview_id': preview['preview_id']})[0], 200)
+
+    def test_history_read_api(self):
+        _, proposal = self.post('/api/preview', b'sku,quantity\nWIDGET,10')
+        _, receipt = self.post('/api/apply', {'preview_id': proposal['preview_id']})
+        for query in ['', '?sku=WIDGET', '?sku=WIDGET&limit=1']:
+            with urllib.request.urlopen(self.url + '/api/receipts' + query) as response:
+                self.assertEqual(json.load(response)['receipts'][0]['preview_id'], proposal['preview_id'])
+        with urllib.request.urlopen(self.url + '/api/receipts?sku=widget') as response:
+            self.assertEqual(json.load(response)['receipts'], [])
+        with urllib.request.urlopen(self.url + '/api/receipts/' + proposal['preview_id']) as response:
+            self.assertEqual(json.load(response), receipt)
+        for path, expected in [('/api/receipts/missing', 404), ('/api/receipts?limit=51', 400), ('/api/receipts?sku=A&sku=B', 400), ('/api/receipts?cursor=bad', 400)]:
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                urllib.request.urlopen(self.url + path)
+            self.assertEqual(caught.exception.code, expected)
+            caught.exception.close()
+
+    def test_malformed_legacy_receipts_return_compatibility_error(self):
+        _, proposal = self.post('/api/preview', b'sku,quantity\nA,1')
+        _, receipt = self.post('/api/apply', {'preview_id': proposal['preview_id']})
+        for broken in [dict(receipt, changes=[None]), {k: v for k, v in receipt.items() if k != 'unchanged_count'}]:
+            with self.server.inventory.connection() as db:
+                db.execute('UPDATE proposals SET receipt=? WHERE id=?', (json.dumps(broken), proposal['preview_id']))
+            for route in ['/api/receipts', '/api/receipts/' + proposal['preview_id']]:
+                with self.assertRaises(urllib.error.HTTPError) as caught:
+                    urllib.request.urlopen(self.url + route)
+                self.assertEqual(caught.exception.code, 422)
+                caught.exception.close()
